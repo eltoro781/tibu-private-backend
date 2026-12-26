@@ -15,6 +15,10 @@ Endpoints
                            sends via Twilio REST if env is set,
                            otherwise 503 design-mode (nothing sent)
   POST /sms/inbound     -> TwiML ack for a text TO the TIBU number
+  POST /setup/webhooks  -> one-time setup: point the Twilio number's
+                           Voice/Messaging webhooks at this host,
+                           using env keys. Needs header
+                           X-Setup-Token matching SETUP_TOKEN env.
 """
 import base64
 import hashlib
@@ -88,21 +92,65 @@ def live_ready():
                 and normalize_phone(env("TWILIO_FROM_NUMBER")))
 
 
+def twilio_api(path, payload=None):
+    """Call Twilio REST with env credentials. GET if payload is None."""
+    sid, token = env("TWILIO_ACCOUNT_SID"), env("TWILIO_AUTH_TOKEN")
+    if not (sid and token):
+        raise ValueError("Twilio env not set on host")
+    url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/{path}"
+    data = urllib.parse.urlencode(payload).encode() if payload else None
+    auth = base64.b64encode(f"{sid}:{token}".encode()).decode()
+    req = urllib.request.Request(
+        url, data=data, method="POST" if payload else "GET", headers={
+            "Authorization": f"Basic {auth}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        })
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode())
+
+
 def send_sms(to, body):
     """Send via Twilio REST using env credentials. Raises on failure."""
     payload = sms_payload(to, body, env("TWILIO_FROM_NUMBER"))
-    sid, token = env("TWILIO_ACCOUNT_SID"), env("TWILIO_AUTH_TOKEN")
-    url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
-    data = urllib.parse.urlencode(payload).encode()
-    auth = base64.b64encode(f"{sid}:{token}".encode()).decode()
-    req = urllib.request.Request(url, data=data, method="POST", headers={
-        "Authorization": f"Basic {auth}",
-        "Content-Type": "application/x-www-form-urlencoded",
-    })
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        result = json.loads(resp.read().decode())
+    result = twilio_api("Messages.json", payload)
     return {"sid": result.get("sid"), "status": result.get("status"),
             "to": payload["To"]}
+
+
+def webhook_urls(base_url):
+    base = (base_url or "").strip().rstrip("/")
+    if not base.startswith("https://"):
+        raise ValueError("PUBLIC_BASE_URL must start with https://")
+    return {"VoiceUrl": base + "/voice", "VoiceMethod": "POST",
+            "SmsUrl": base + "/sms/inbound", "SmsMethod": "POST"}
+
+
+def setup_authorized(header_token):
+    expected = env("SETUP_TOKEN")
+    return bool(expected and header_token
+                and hmac.compare_digest(expected, header_token.strip()))
+
+
+def setup_webhooks(base_url=None):
+    """Point the env Twilio number's webhooks at this host.
+
+    Looks the number up by TWILIO_FROM_NUMBER (no console needed),
+    then updates VoiceUrl/SmsUrl. Returns URLs + last 4 only.
+    """
+    number = normalize_phone(env("TWILIO_FROM_NUMBER"))
+    if not number:
+        raise ValueError("TWILIO_FROM_NUMBER is not configured")
+    urls = webhook_urls(base_url or env("PUBLIC_BASE_URL"))
+    query = urllib.parse.urlencode({"PhoneNumber": number})
+    found = twilio_api(f"IncomingPhoneNumbers.json?{query}")
+    rows = found.get("incoming_phone_numbers") or []
+    if not rows or not rows[0].get("sid"):
+        raise ValueError("number not found in Twilio account")
+    updated = twilio_api(
+        f"IncomingPhoneNumbers/{rows[0]['sid']}.json", urls)
+    return {"ok": True, "number_last4": number[-4:],
+            "voice_url": updated.get("voice_url") or urls["VoiceUrl"],
+            "sms_url": updated.get("sms_url") or urls["SmsUrl"]}
 
 
 def valid_twilio_signature(url, params, signature, token):
@@ -168,6 +216,23 @@ class Handler(BaseHTTPRequestHandler):
                        "text/xml")
         elif self.path == "/sms/inbound":
             self._send(200, twiml_empty(), "text/xml")
+        elif self.path == "/setup/webhooks":
+            if not env("SETUP_TOKEN"):
+                self._send(503, json.dumps(
+                    {"error": "SETUP_TOKEN not set on host"}))
+                return
+            if not setup_authorized(self.headers.get("X-Setup-Token", "")):
+                self._send(403, json.dumps({"error": "bad setup token"}))
+                return
+            base = env("PUBLIC_BASE_URL") or (
+                "https://" + self.headers.get("Host", ""))
+            try:
+                self._send(200, json.dumps(setup_webhooks(base)))
+            except ValueError as exc:
+                self._send(400, json.dumps({"error": str(exc)}))
+            except Exception as exc:  # Twilio/network, no secrets in msg
+                self._send(502, json.dumps(
+                    {"error": f"setup failed: {exc}"}))
         elif self.path == "/sms/send":
             if not live_ready():
                 self._send(503, json.dumps({
