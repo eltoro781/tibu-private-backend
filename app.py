@@ -27,6 +27,7 @@ import json
 import os
 import re
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -106,8 +107,17 @@ def twilio_api(path, payload=None):
             "Authorization": f"Basic {auth}",
             "Content-Type": "application/x-www-form-urlencoded",
         })
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode())
+            raise ValueError(detail.get("message") or f"Twilio error {exc.code}")
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError(f"Twilio error {exc.code}")
 
 
 def send_sms(to, body):
