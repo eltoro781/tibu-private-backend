@@ -301,7 +301,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # Twilio/network error, no secrets in msg
                 self._send(502, json.dumps({"error": f"send failed: {exc}"}))
         elif self.path.split("?")[0] == "/numbers/buy":
-        if not live_ready():
+            if not live_ready():
             self._send(503, json.dumps({"error": "not live: nothing bought"}))
             return
         phone = normalize_phone(params.get("phone_number") or "")
