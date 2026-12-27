@@ -196,9 +196,27 @@ class Handler(BaseHTTPRequestHandler):
             env("TWILIO_AUTH_TOKEN"))
 
     def do_GET(self):
-        if self.path == "/health":
+        path = self.path.split("?")[0]
+        if path == "/health":
             self._send(200, json.dumps(
                 {"ok": True, "mode": "live" if live_ready() else "design"}))
+        elif path == "/numbers":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            area = re.sub(r"\D", "", (query.get("area") or [""])[0])[:3]
+            if len(area) != 3:
+                self._send(400, json.dumps({"error": "area code needed"}))
+                return
+            if not live_ready():
+                self._send(503, json.dumps({"error": "not live"}))
+                return
+            try:
+                q = urllib.parse.urlencode({"AreaCode": area, "SmsEnabled": "true", "VoiceEnabled": "true", "PageSize": "30"})
+                found = twilio_api(f"AvailablePhoneNumbers/US/Local.json?{q}")
+                rows = found.get("available_phone_numbers") or []
+                nums = [{"number": r.get("phone_number"), "city": r.get("locality") or "", "state": r.get("region") or ""} for r in rows if r.get("phone_number")]
+                self._send(200, json.dumps({"ok": True, "area": area, "numbers": nums}))
+            except Exception as exc:
+                self._send(502, json.dumps({"error": f"numbers failed: {exc}"}))
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
