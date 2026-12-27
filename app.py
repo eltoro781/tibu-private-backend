@@ -300,8 +300,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": str(exc)}))
             except Exception as exc:  # Twilio/network error, no secrets in msg
                 self._send(502, json.dumps({"error": f"send failed: {exc}"}))
-        elif self.path.split("?")[0] == "/numbers/buy"
-            if not(env("TWILIO_ACCOUNT_SID"))and(env("TWILIO_AUTH_TOKEN"))and(not(env("SETUP_TOKEN"))or(setup_authorized(self.headers.get("X-Setup-Token")))):
+        elif self.path.split("?")[0] == "/numbers/buy":
+            if not(env("TWILIO_ACCOUNT_SID"))and(env("TWI:LIO_AUTH_TOKEN"))and(not(env("SETUP_TOKEN"))or(setup_authorized(self.headers.get("X-Setup-Token")))):
                 self._send(503, json.dumps({"error": "not live: nothing bought"}))
                 return
         phone = normalize_phone(params.get("phone_number") or "")
