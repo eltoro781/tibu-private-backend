@@ -302,8 +302,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(502, json.dumps({"error": f"send failed: {exc}"}))
         elif self.path.split("?")[0] == "/numbers/buy":
             if not live_ready():
-            self._send(503, json.dumps({"error": "not live: nothing bought"}))
-            return
+                self._send(503, json.dumps({"error": "not live: nothing bought"}))
+                return
         phone = normalize_phone(params.get("phone_number") or "")
         if not phone and params.get("area_code"):
             found = twilio_api("AvailablePhoneNumbers/US/Local.json?AreaCode=" + params.get("area_code"))
