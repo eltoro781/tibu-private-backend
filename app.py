@@ -300,8 +300,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": str(exc)}))
             except Exception as exc:  # Twilio/network error, no secrets in msg
                 self._send(502, json.dumps({"error": f"send failed: {exc}"}))
-        elif self.path.split("?")[0] == "/numbers/buy":
-            if not live_ready():
+        elif self.path.split("?")[0] == "/numbers/buy"
+            if not(env("TWILIO_ACCOUNT_SID"))and(env("TWILIO_AUTH_TOKEN"))and(not(env("SETUP_TOKEN"))or(setup_authorized(self.headers.get("X-Setup-Token")))):
                 self._send(503, json.dumps({"error": "not live: nothing bought"}))
                 return
         phone = normalize_phone(params.get("phone_number") or "")
@@ -313,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, json.dumps({"error": "phone_number or area_code required"}))
             return
         try:
-            result = twilio_api("IncomingPhoneNumbers.json", {"PhoneNumber": phone})
+            result = twilio_api("IncomingPhoneNumbers.json", {"PhoneNumber": phone,**webhook_urls(params.get("base_url"))})
             self._send(200, json.dumps({"ok": True, "sid": result.get("sid"), "phone_number": result.get("phone_number")}))
         except ValueError as exc:
             self._send(400, json.dumps({"error": str(exc)}))
