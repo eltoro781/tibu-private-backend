@@ -120,9 +120,9 @@ def twilio_api(path, payload=None):
             raise ValueError(f"Twilio error {exc.code}")
 
 
-def send_sms(to, body):
+def send_sms(to, body, from_number=None):
     """Send via Twilio REST using env credentials. Raises on failure."""
-    payload = sms_payload(to, body, env("TWILIO_FROM_NUMBER"))
+    payload = sms_payload(to, body, from_number or env("TWILIO_FROM_NUMBER"))
     result = twilio_api("Messages.json", payload)
     return {"sid": result.get("sid"), "status": result.get("status"),
             "to": payload["To"]}
@@ -281,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             base = env("PUBLIC_BASE_URL").rstrip("/")
             try:
                 result = twilio_api("Calls.json", {
-                    "To": user, "From": env("TWILIO_FROM_NUMBER"),
+                    "To": user, "From": normalize_phone(params.get("from_number") or params.get("from")) or env("TWILIO_FROM_NUMBER"),
                     "Url": base + "/voice/outbound?DialNumber=" + urllib.parse.quote(dest),
                 })
                 self._send(200, json.dumps({"ok": True, "status": result.get("status")}))
@@ -294,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
                              "nothing sent"}))
                 return
             try:
-                result = send_sms(params.get("to"), params.get("body"))
+                result = send_sms(params.get("to"), params.get("body"), params.get("from_number") or params.get("from"))
                 self._send(200, json.dumps({"ok": True, **result}))
             except ValueError as exc:
                 self._send(400, json.dumps({"error": str(exc)}))
