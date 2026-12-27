@@ -26,6 +26,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -169,6 +170,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Setup-Token")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -198,25 +202,29 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
+    def do_OPTIONS(self):
+        self._send(204, b"")
+
     def do_POST(self):
         params = self._form()
-        if self.path in ("/voice", "/voice/outbound", "/sms/inbound") \
+        if self.path.split("?")[0] in ("/voice", "/voice/outbound", "/sms/inbound") \
                 and not self._signature_ok(params):
             self._send(403, json.dumps({"error": "bad signature"}))
             return
-        if self.path == "/voice":
+        if self.path.split("?")[0] == "/voice":
             forward = env("FORWARD_TO_NUMBER")
             xml = twiml_dial(forward, env("TWILIO_FROM_NUMBER")) if forward \
                 else twiml_say("Thank you for calling TIBU Private Number.")
             self._send(200, xml, "text/xml")
-        elif self.path == "/voice/outbound":
+        elif self.path.split("?")[0] == "/voice/outbound":
             # Twilio passes the dialed number as "To" (Client) or "DialNumber".
-            dest = params.get("DialNumber") or params.get("To") or ""
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            dest = params.get("DialNumber") or (query.get("DialNumber") or [""])[0] or params.get("To") or ""
             self._send(200, twiml_dial(dest, env("TWILIO_FROM_NUMBER")),
                        "text/xml")
-        elif self.path == "/sms/inbound":
+        elif self.path.split("?")[0] == "/sms/inbound":
             self._send(200, twiml_empty(), "text/xml")
-        elif self.path == "/setup/webhooks":
+        elif self.path.split("?")[0] == "/setup/webhooks":
             if not env("SETUP_TOKEN"):
                 self._send(503, json.dumps(
                     {"error": "SETUP_TOKEN not set on host"}))
@@ -233,7 +241,25 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # Twilio/network, no secrets in msg
                 self._send(502, json.dumps(
                     {"error": f"setup failed: {exc}"}))
-        elif self.path == "/sms/send":
+        elif self.path.split("?")[0] == "/call/start":
+            if not live_ready():
+                self._send(503, json.dumps({"error": "not live"}))
+                return
+            user = normalize_phone(params.get("user_phone") or "")
+            dest = normalize_phone(params.get("to") or "")
+            if not user or not dest:
+                self._send(400, json.dumps({"error": "bad phone"}))
+                return
+            base = env("PUBLIC_BASE_URL").rstrip("/")
+            try:
+                result = twilio_api("Calls.json", {
+                    "To": user, "From": env("TWILIO_FROM_NUMBER"),
+                    "Url": base + "/voice/outbound?DialNumber=" + urllib.parse.quote(dest),
+                })
+                self._send(200, json.dumps({"ok": True, "status": result.get("status")}))
+            except Exception as exc:
+                self._send(502, json.dumps({"error": f"call failed: {exc}"}))
+        elif self.path.split("?")[0] == "/sms/send":
             if not live_ready():
                 self._send(503, json.dumps({
                     "error": "design mode: Twilio env not set on host, "
@@ -257,4 +283,11 @@ if __name__ == "__main__":
     port = int(env("PORT") or "8080")
     print(f"TIBU Private # backend on :{port} "
           f"({'live' if live_ready() else 'design'} mode)")
+    if live_ready() and env("PUBLIC_BASE_URL"):
+        def _auto():
+            try:
+                print("webhooks:", setup_webhooks())
+            except Exception as exc:
+                print("webhook setup failed:", exc)
+        threading.Thread(target=_auto, daemon=True).start()
     HTTPServer(("0.0.0.0", port), Handler).serve_forever()
